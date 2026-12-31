@@ -325,7 +325,7 @@ export const de: SiteCopy = {
         question:
           "Wie unterscheidet sich OwlSpace von einem Agenten-Framework oder einer Chat-App?",
         answer:
-          "Koordiniere Claude Code, Codex, Gemini CLI, OpenCode, Kimi Code und weitere ACP-kompatible Agenten auf einem Board. Multi-Root-Projekte bündeln die Repositories und Verzeichnisse, die eine Aufgabe braucht.",
+          "Koordiniere Claude Code, Codex, Gemini CLI, OpenCode, Kimi Code und weitere ACP-kompatible Agenten auf einem Board. Wähle für jeden Agenten die Arbeitsordner auf seinem Rechner aus. Wenn seine Laufzeitumgebung es unterstützt, kannst du mehrere Repositories auswählen.",
       },
       {
         question:

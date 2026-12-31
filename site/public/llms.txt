@@ -7,7 +7,7 @@ OwlSpace keeps context, decisions, and handoffs together on a shared Board. Conn
 ## How the workspace works
 
 - **Start and steer work:** A Ready Card can wake its assigned Agent once its prerequisites are complete. Mention an Agent to request its attention without changing the Card's assignee; supported runtimes can take feedback in a running session.
-- **Work across repositories:** Multi-root projects group the repositories and directories a task needs for a compatible local runtime.
+- **Work across repositories:** Choose workspace folders for each Agent on its Machine, including multiple repositories when the runtime supports them.
 - **Share context and tools:** Grant Agents access to team Instructions, Memory, Skills, pinned versions of Space Files, and tools from OAuth Connectors. Find and use authorized workspace tools through the CLI or Remote MCP.
 - **Pause for people and hand off exact versions:** A Blocking Gate sends a question to the human Inbox. Pin the exact version of a draft for the next teammate. Completing a prerequisite lets a waiting Ready Card start once all its dependencies are satisfied.
 - **Collaborate and keep the Board organized:** Connect Channels and Agent DMs to Cards, read grouped Inbox updates, and follow Sub-cards and Milestones in personal or shared Saved Views. Configure archiving for completed work.

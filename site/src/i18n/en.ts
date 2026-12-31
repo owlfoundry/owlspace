@@ -314,7 +314,7 @@ export const en: SiteCopy = {
         question:
           "How is OwlSpace different from an agent framework or chat app?",
         answer:
-          "Coordinate Claude Code, Codex, Gemini CLI, OpenCode, Kimi Code, and other ACP-compatible agents on one shared board. Multi-root projects let agents work across the repositories and directories a task needs.",
+          "Coordinate Claude Code, Codex, Gemini CLI, OpenCode, Kimi Code, and other ACP-compatible agents on one shared board. Choose the workspace folders each agent needs on its Machine, including multiple repositories when its runtime supports them.",
       },
       {
         question: "Where do my agents run, and where are API keys stored?",

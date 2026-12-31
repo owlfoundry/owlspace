@@ -274,15 +274,6 @@ try {
     if ($LASTEXITCODE -ne 0 -or ($actualVersion -join "`n") -cne "owlspace $resolvedVersion") {
         throw 'The verified CLI executable did not report the requested version'
     }
-    $supportsPolicy = (& $candidatePath upgrade --help | Out-String).Contains('--configure')
-    if (-not $supportsPolicy) {
-        if ($autoUpgrade -or $baseUrl -or $installedSource -eq 'cdn') {
-            throw 'This release cannot persist the requested update policy. Choose a release that supports upgrade --configure.'
-        }
-        if (-not $noDaemon) {
-            throw 'This release defaults to automatic upgrades. Choose a newer release or pass -NoDaemon for a CLI-only install.'
-        }
-    }
     Assert-LocalPath $programs -Directory
     Assert-LocalPath $binDir -Directory
     Assert-LocalPath $executable
@@ -297,20 +288,13 @@ try {
         [IO.File]::Move($candidatePath, $executable)
         Write-Host "Installed $actualVersion at $executable"
     }
-    if ($supportsPolicy) {
-        $defaults = @('upgrade', '--apply-install-defaults')
-        if ($installedSource) { $defaults += @('--source', $installedSource) }
-        if ($baseUrl) { $defaults += @('--base-url', $baseUrl) }
-        if ($autoUpgrade) { $defaults += '--auto-upgrade' }
-        & $executable @defaults | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            throw 'The binary is ready, but its update policy was not recorded. Run the installer again to retry.'
-        }
-    } else {
-        & $executable upgrade --record-installed-source github | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            throw 'The binary is ready, but its release source was not recorded. Run the installer again to retry.'
-        }
+    $defaults = @('upgrade', '--apply-install-defaults')
+    if ($installedSource) { $defaults += @('--source', $installedSource) }
+    if ($baseUrl) { $defaults += @('--base-url', $baseUrl) }
+    if ($autoUpgrade) { $defaults += '--auto-upgrade' }
+    & $executable @defaults | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw 'The binary is ready, but its update policy was not recorded. Run the installer again to retry.'
     }
 
     Update-Path

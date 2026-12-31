@@ -72,6 +72,55 @@ fn compiled_binary_verifies_existing_state_read_only_without_credentials() {
 }
 
 #[test]
+fn upgrade_verification_rejects_a_qualification_without_launch_digest() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap().join("state");
+    let home = StateHome::open(root.clone()).unwrap();
+    home.update_config(|config| {
+        config.upgrade.mode = Some(owlspace_cli::state::UpgradeMode::Notify);
+    })
+    .unwrap();
+    let path = root.join("qualifications.json");
+    fs::copy(root.join("config.toml"), &path).unwrap();
+    let mut cache = serde_json::json!({"schema_version": 1, "records": [{
+        "installation": {
+            "harness": "codex", "channel": "app-server", "binary_canonical_path": BUILT,
+            "binary_fingerprint": {"size": 1, "mtime": std::time::UNIX_EPOCH, "version": "1.2.3"},
+        },
+        "evidence": {
+            "native_resume": true, "live_steer": false, "confirmed_stop": true,
+            "qualified_for_unattended": true, "reasons": [],
+        },
+        "qualified_at": std::time::UNIX_EPOCH,
+    }]});
+    let run = |flag| {
+        fixture::output(BUILT, COMMAND_DEADLINE, |command| {
+            command
+                .args(["upgrade", flag, "--json"])
+                .env("OWLSPACE_HOME", &root);
+        })
+    };
+    let legacy = serde_json::to_vec(&cache).unwrap();
+    fs::write(&path, &legacy).unwrap();
+    for flag in ["--self-check", "--post-check"] {
+        let output = run(flag);
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(!output.status.success(), "{report}");
+        assert_eq!(
+            report["reason_codes"],
+            serde_json::json!(["local_state_failed"])
+        );
+    }
+    assert_eq!(fs::read(&path).unwrap(), legacy);
+
+    cache["records"][0]["installation"]["launch_digest"] = serde_json::json!("fixture");
+    fs::write(&path, serde_json::to_vec(&cache).unwrap()).unwrap();
+    for flag in ["--self-check", "--post-check"] {
+        assert!(run(flag).status.success());
+    }
+}
+
+#[test]
 fn install_defaults_do_not_opt_in_or_replace_explicit_user_policy() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path().canonicalize().unwrap().join("state");
@@ -169,23 +218,30 @@ fn install_defaults_do_not_opt_in_or_replace_explicit_user_policy() {
 fn install_defaults_set_policy_without_rewriting_cdn_provenance() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path().canonicalize().unwrap().join("state");
-    for args in [
-        &["--record-installed-source", "cdn"][..],
-        &["--apply-install-defaults", "--source", "github"][..],
-    ] {
-        let output = fixture::output(BUILT, COMMAND_DEADLINE, |command| {
-            command
-                .args(["upgrade", "--json"])
-                .args(args)
-                .env("OWLSPACE_HOME", &root);
-        });
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    let home = StateHome::open(root).unwrap();
+    let home = StateHome::open(root.clone()).unwrap();
+    home.lock_upgrade()
+        .unwrap()
+        .save(&owlspace_cli::state::UpgradeState {
+            installed_source: Some(owlspace_cli::state::UpgradeSource::Cdn),
+            ..Default::default()
+        })
+        .unwrap();
+    let output = fixture::output(BUILT, COMMAND_DEADLINE, |command| {
+        command
+            .args([
+                "upgrade",
+                "--json",
+                "--apply-install-defaults",
+                "--source",
+                "github",
+            ])
+            .env("OWLSPACE_HOME", &root);
+    });
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert_eq!(
         home.config().unwrap().upgrade.source,
         Some(owlspace_cli::state::UpgradeSource::Github)

@@ -148,7 +148,7 @@ impl Route {
     }
 }
 
-pub(super) fn card_filters() -> Value {
+pub(super) fn card_filters() -> Map<String, Value> {
     // Card fields may refer to enum schemas. Inline the few query references so the
     // existing paginated MCP tool owns a standalone schema.
     fn inline(value: &mut Value) {
@@ -174,6 +174,9 @@ pub(super) fn card_filters() -> Value {
     );
     inline(&mut properties);
     properties
+        .as_object_mut()
+        .map(std::mem::take)
+        .expect("card filters")
 }
 
 /// Make the extracted operation schemas standalone. Include only reachable definitions.

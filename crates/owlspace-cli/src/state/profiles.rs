@@ -11,12 +11,12 @@ use super::{
     storage::{self, Format},
 };
 
-const PROJECTS: &str = "projects.json";
+const FOLDERS: &str = "folders.json";
 const REMOVAL: &str = "profile-removal.json";
 const PROFILE_DATA: &[&str] = &[
     "pats.json",
     "native-keys.json",
-    PROJECTS,
+    FOLDERS,
     "agents.synced.toml",
     "ledger.json",
     "threads.json",
@@ -40,8 +40,6 @@ pub struct LocalFolder {
 
 #[derive(Default, Deserialize, Serialize)]
 struct FolderIndex {
-    // The original index is retained so manual discovery entries survive the upgrade.
-    #[serde(rename = "projects")]
     folders: Vec<LocalFolder>,
 }
 
@@ -330,9 +328,7 @@ impl ProfileState {
     fn check_removal_ledger(&self) -> StateResult<()> {
         match self.ledger() {
             Ok(ledger) if !ledger.has_pending_recovery() => Ok(()),
-            Ok(_) | Err(StateError::ExecutionUpgradePending) => {
-                Err(StateError::ProfileRecoveryPending)
-            }
+            Ok(_) => Err(StateError::ProfileRecoveryPending),
             Err(_) => Err(StateError::ProfileLedgerUnreadable),
         }
     }
@@ -394,7 +390,7 @@ impl ProfileState {
     /// Rejects invalid or unsafe state.
     pub fn folders(&self) -> StateResult<Vec<LocalFolder>> {
         Ok(
-            storage::load::<FolderIndex>(&self.dir.join(PROJECTS), Format::Json)?
+            storage::load::<FolderIndex>(&self.dir.join(FOLDERS), Format::Json)?
                 .unwrap_or_default()
                 .folders,
         )
@@ -478,7 +474,7 @@ impl ProfileState {
             lock
         };
         storage::save(
-            &self.dir.join(PROJECTS),
+            &self.dir.join(FOLDERS),
             Format::Json,
             &FolderIndex { folders },
             true,

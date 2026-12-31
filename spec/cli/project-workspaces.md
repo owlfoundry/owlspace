@@ -4,7 +4,7 @@ An attached Local Daemon Agent has an ordered folder selection owned by its Mach
 
 ## Discover and report folders
 
-The daemon and `owlspace folder list`, `folder add`, and `folder remove` use the same complete Machine inventory. Manual entries supplement canonical paths read from existing native indexes. Removing a manual entry leaves directory contents intact. Discovery preserves ordered root suggestions where a native index supplies groups; a suggestion grants no authority and has no independent identity.
+The daemon and `owlspace folder list`, `folder add`, and `folder remove` use the same complete Machine inventory. Manual entries in the profile’s `folders.json` (`folders` array) supplement canonical paths read from existing native indexes. Removing a manual entry leaves directory contents intact. Discovery preserves ordered root suggestions where a native index supplies groups; a suggestion grants no authority and has no independent identity.
 
 | Harness         | Sources                                                                                                      |
 | --------------- | ------------------------------------------------------------------------------------------------------------ |

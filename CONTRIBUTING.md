@@ -129,6 +129,8 @@ Keep source crate versions and internal exact dependencies at the `0.0.0-dev` se
 
 Use canonical SemVer `X.Y.Z` for stable releases or `X.Y.Z-rc.N` (`N >= 1`, no leading zeros) for release candidates. To rehearse a release, run **Release** from GitHub Actions with the intended `version` and `dry_run: true`. Download the `release-assets` artifact within one day and check it with `sha256sum --check --strict SHA256SUMS`. The rehearsal runs the native installers, server builds, OpenAPI export, and local PostgreSQL 17 image smoke without attestations or publication.
 
+For a release that needs an unattended-upgrade gate, add an entry keyed by the exact release version in `scripts/release/upgrade-policy.json` before cutting the ref. For example, `{"0.17.0": {"breaking": true, "min_auto_upgrade_from": "0.16.0"}}`. The two gates are independent: `breaking` requires manual upgrade for everyone, while `min_auto_upgrade_from` sets a version floor. Rehearsals, release branches, and version tags read the same policy from the commit they build. Versions without an entry publish `false` and `null`.
+
 Cloud and the official download mirror are synchronized separately after OSS publication. Trigger a real OSS release from a verified `main` commit by pushing a release branch (or tag):
 
 ```bash

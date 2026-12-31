@@ -163,14 +163,9 @@ export class WorkspaceHubDO extends DurableObject<GatewayEnv> {
     if (auth.kind !== "browser" || this.maxBrowsers === undefined) {
       return this.upgrade(auth, headers, workspace);
     }
-    const tagged = new Set(this.ctx.getWebSockets(BROWSER_TAG));
     const browsers = this.ctx
-      .getWebSockets()
-      .filter(
-        (socket) =>
-          socket.readyState === WebSocket.OPEN &&
-          (tagged.has(socket) || metadata(socket)?.carrier.kind === "browser"),
-      ).length;
+      .getWebSockets(BROWSER_TAG)
+      .filter((socket) => socket.readyState === WebSocket.OPEN).length;
     if (browsers + this.inFlightBrowserAuths >= this.maxBrowsers) {
       return new Response(null, {
         status: 503,

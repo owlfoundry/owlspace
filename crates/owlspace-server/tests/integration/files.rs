@@ -1602,21 +1602,12 @@ async fn chat_rejects_batch_and_churn_limits_before_eviction_without_leaking_hid
 }
 
 #[tokio::test]
-async fn legacy_workspace_initializes_usage_on_first_write_and_cannot_reclaim_when_archived() {
+async fn new_workspace_can_reserve_but_cannot_reclaim_when_archived() {
     let Some((_pg, _, pool)) = common::postgres_migrated().await else {
         return;
     };
     let fixture = fixture(&pool, FileLimits::default()).await;
-    let scope = WorkspaceScope {
-        workspace_id: Uuid::new_v4(),
-        ..fixture.scope
-    };
-    sqlx::query("INSERT INTO workspaces (organization_id, id, name) VALUES ($1,$2,'Legacy Core')")
-        .bind(scope.organization_id)
-        .bind(scope.workspace_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+    let scope = fixture.workspace(&pool).await;
     let root = tempfile::tempdir().unwrap();
     let files = SpaceFiles::new(
         pool.clone(),

@@ -79,20 +79,8 @@ pub(crate) async fn now(db: &mut PgConnection) -> Result<OffsetDateTime> {
 }
 
 pub(crate) async fn usage(db: &mut PgConnection, scope: WorkspaceScope) -> Result<WorkspaceUsage> {
-    if let Some(row) = sqlx::query_as(
-        "SELECT * FROM workspace_usage WHERE (organization_id, workspace_id) = ($1, $2) FOR UPDATE",
-    )
-    .bind(scope.organization_id)
-    .bind(scope.workspace_id)
-    .fetch_optional(&mut *db)
-    .await?
-    {
-        return Ok(row);
-    }
-    // An older Core can create Workspaces after the migration backfill during a rolling upgrade.
-    // The caller holds the Workspace fence before initializing or locking this row.
     Ok(sqlx::query_as(
-        "INSERT INTO workspace_usage (organization_id, workspace_id) VALUES ($1, $2) RETURNING *",
+        "SELECT * FROM workspace_usage WHERE (organization_id, workspace_id) = ($1, $2) FOR UPDATE",
     )
     .bind(scope.organization_id)
     .bind(scope.workspace_id)

@@ -13,6 +13,7 @@ use owlspace_types::{
         WorkspaceIdentity,
     },
 };
+use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use sqlx::{Postgres, Transaction, types::Json as SqlJson};
 use uuid::Uuid;
@@ -21,10 +22,12 @@ use super::{AuthError, AuthService, BearerSurface, McpCaller, Result, extract::A
 use crate::authority::{AuthorityError, HumanCaller, OrgAction, WorkspaceAction, WorkspaceScope};
 use crate::feed::{CursorCodec, Feed};
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WhoAmIQuery {
     pub cursor: Option<String>,
+    #[schemars(range(min = 1, max = 50), extend("x-mcp-default" = 50))]
     pub limit: Option<u16>,
 }
 

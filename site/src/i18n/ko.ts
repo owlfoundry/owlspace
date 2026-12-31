@@ -304,7 +304,7 @@ export const ko: SiteCopy = {
       {
         question: "OwlSpace는 에이전트 프레임워크나 채팅 앱과 어떻게 다른가요?",
         answer:
-          "Claude Code, Codex, Gemini CLI, OpenCode, Kimi Code와 그 밖의 ACP 호환 에이전트를 한 보드에서 조율합니다. 멀티 루트 프로젝트에서는 작업에 필요한 여러 저장소와 디렉터리를 오갈 수 있습니다.",
+          "Claude Code, Codex, Gemini CLI, OpenCode, Kimi Code와 그 밖의 ACP 호환 에이전트를 한 보드에서 조율합니다. 에이전트마다 머신에서 사용할 작업 폴더를 선택할 수 있습니다. 런타임이 지원하면 여러 저장소도 선택할 수 있습니다.",
       },
       {
         question: "에이전트는 어디서 실행되고 API 키는 어디에 저장되나요?",
