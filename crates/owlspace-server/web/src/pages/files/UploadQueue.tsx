@@ -5,7 +5,8 @@ import {
   spaceFileManifest,
   type FileUploadAttempt,
 } from "../../api/files";
-import { ApiError, sessionProof, type Schema } from "../../api/session";
+import { isRevisionConflict } from "../../components/ui/action";
+import { sessionProof, type Schema } from "../../api/session";
 import {
   spaceDriveAuthorityScope,
   type SpaceDriveTarget,
@@ -167,8 +168,7 @@ export function UploadQueue({
         );
         set(item, { stage: "uploaded" });
       } catch (error) {
-        if (error instanceof ApiError && error.status === 409)
-          set(item, { stage: "conflict", error });
+        if (isRevisionConflict(error)) set(item, { stage: "conflict", error });
         else
           set(item, {
             stage: "failed",
@@ -225,7 +225,9 @@ export function UploadQueue({
                   ? ` ${Math.floor((100 * item.bytes) / item.file.size)}%`
                   : ""}
               </span>
-              {item.error != null && <ErrorState error={item.error} />}
+              {item.error != null && (
+                <ErrorState error={item.error} quotaOrg={drive.org} />
+              )}
             </li>
           ))}
         </ul>

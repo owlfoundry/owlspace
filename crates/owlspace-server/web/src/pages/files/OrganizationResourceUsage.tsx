@@ -4,6 +4,7 @@ import { formatBytes } from "../../api/format";
 import { useCapabilities } from "../../api/session";
 import { readable } from "../../api/workspace";
 import { Pill, SettingRow, SettingsCard } from "../../components/ui";
+import { OrganizationLimitAction } from "../../components/ui/Surface";
 import { useLocale } from "../../i18n/provider";
 import type { Org } from "../../routes";
 import {
@@ -62,6 +63,7 @@ export function OrganizationResourceUsage({ org }: { org: Org }) {
       detail={t("limits.organizationUsageDetail")}
       actions={
         <ManageUsageButton
+          orgId={org.organization_id}
           manageUrl={usage?.manage_url}
           emphasisLabel={emphasisLabel}
         />
@@ -101,6 +103,14 @@ export function OrganizationResourceUsage({ org }: { org: Org }) {
             <span className="mono storage-metric-value">
               {formatResourceUsage(usage.workspaces, t)}
             </span>
+            {usage.workspaces.limit != null &&
+              usage.workspaces.used >= usage.workspaces.limit && (
+                <OrganizationLimitAction
+                  org={org.organization_id}
+                  context="workspaces"
+                  manageUrl={usage.manage_url}
+                />
+              )}
           </SettingRow>
           <SettingRow label={t("limits.machines")}>
             <span className="mono storage-metric-value">

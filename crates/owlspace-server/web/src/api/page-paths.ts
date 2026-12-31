@@ -16,17 +16,6 @@ export function pageApiPath(value: string): string | undefined {
   return path;
 }
 
-export function pageManagementHref(value?: string | null): string | undefined {
-  if (
-    !value ||
-    value.includes("\\") ||
-    Array.from(value).some((character) => character.charCodeAt(0) <= 32)
-  )
-    return;
-  const path = value.split(/[?#]/, 1)[0];
-  if (path === "/" || (path && pageApiPath(path))) return value;
-}
-
 export function publishedPageHref(value: string): string | undefined {
   try {
     const url = new URL(value);

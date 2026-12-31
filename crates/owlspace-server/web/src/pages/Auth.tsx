@@ -1,3 +1,4 @@
+import { isSeatQuota } from "../components/ui/Surface";
 import { accountKey } from "../api/query-keys.ts";
 import { ValidationError } from "../i18n/validation-error.ts";
 import { ThemePicker } from "../theme";
@@ -25,6 +26,7 @@ import {
   ApiError,
   appUrl,
   clearIdentity,
+  checkApiResult,
   ensureOk,
   logoutSession,
   markSetupComplete,
@@ -595,9 +597,8 @@ export function Invite({
   });
   const join = () =>
     void action.run(async () => {
-      ensureOk(
-        (await api.POST("/api/browser/auth/invite", { body: { token } }))
-          .response,
+      checkApiResult(
+        await api.POST("/api/browser/auth/invite", { body: { token } }),
       );
       await reloadSession();
       navigate("/", { replace: true });
@@ -620,6 +621,13 @@ export function Invite({
     );
   }
   const invite = preview.data;
+  const inviteError = isSeatQuota(action.error) ? (
+    <div className="error" role="alert">
+      {t("limits.inviteSeatUnavailable")}
+    </div>
+  ) : (
+    <ErrorState error={action.error} />
+  );
   return (
     <AuthFrame
       kicker={t("auth.invitation")}
@@ -659,7 +667,7 @@ export function Invite({
                   account: session.email ?? session.display_name,
                 })}
               </p>
-              <ErrorState error={action.error} />
+              {inviteError}
               <Button
                 variant="primary"
                 disabled={action.pending}
@@ -710,7 +718,7 @@ export function Invite({
                       }}
                     >
                       <IdentityFields registration />
-                      <ErrorState error={action.error} />
+                      {inviteError}
                       <Button
                         variant="primary"
                         type="submit"

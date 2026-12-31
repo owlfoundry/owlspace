@@ -4,7 +4,9 @@ import { draftLocked } from "../../components/ui/draft-lock";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { boardsOptions, cardOptions, columnsOptions } from "../../api/boards";
-import { api, required, type Schema } from "../../api/session";
+import { attachmentUsageOptions } from "../../api/attachments";
+import { isScheduleIntervalQuota } from "../../components/ui/Surface";
+import { api, QuotaError, required, type Schema } from "../../api/session";
 import { readable, type Scope } from "../../api/workspace";
 import { refreshWorkspace } from "../../api/ws";
 import {
@@ -106,6 +108,20 @@ export function EditAutomation({
     enabled: !isSchedule && !!board && eventType === "card.moved",
   });
   const destinations = readable(columns) ?? [];
+  const usageOptions = attachmentUsageOptions(scope);
+  const usage = useQuery({ ...usageOptions, enabled: isSchedule });
+  const [rejectedAt, setRejectedAt] = useState<number>();
+  const intervalQuota =
+    action.error instanceof QuotaError &&
+    isScheduleIntervalQuota(action.error.quota)
+      ? action.error.quota
+      : undefined;
+  const reportedMinimum = readable(usage)?.min_schedule_interval_seconds;
+  const minInterval =
+    intervalQuota &&
+    (rejectedAt === usage.dataUpdatedAt || reportedMinimum == null)
+      ? intervalQuota.limit
+      : reportedMinimum;
   const refresh = () => refreshWorkspace(scope, "automation");
   return (
     <Dialog
@@ -203,6 +219,13 @@ export function EditAutomation({
                 );
               }
             } catch (error) {
+              if (
+                error instanceof QuotaError &&
+                isScheduleIntervalQuota(error.quota)
+              ) {
+                setRejectedAt(usage.dataUpdatedAt);
+                void usage.refetch();
+              }
               if (entry && isRevisionConflict(error)) {
                 draft.reject();
                 await refresh();
@@ -279,6 +302,12 @@ export function EditAutomation({
                   mode={timing}
                   setMode={setTiming}
                   timezone={timezone.trim()}
+                  org={scope.org}
+                  minInterval={minInterval}
+                  manageUrl={
+                    intervalQuota?.manage_url ?? readable(usage)?.manage_url
+                  }
+                  usageKey={usageOptions.queryKey}
                 />
                 <SettingRow label={t("scheduleDialog.timezone")}>
                   <Input
@@ -417,7 +446,17 @@ export function EditAutomation({
             </dl>
           </EditConflict>
         )}
-        <ErrorState error={action.error ?? boards.error ?? columns.error} />
+        <ErrorState
+          error={
+            (intervalQuota && timing === "interval"
+              ? undefined
+              : action.error) ??
+            boards.error ??
+            columns.error
+          }
+          quotaOrg={scope.org}
+          quotaRefreshKeys={[usageOptions.queryKey]}
+        />
         <FormActions>
           <Button
             type="submit"

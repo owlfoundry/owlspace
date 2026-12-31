@@ -1,8 +1,8 @@
 import { formatBytes } from "../../api/format";
-import type { Schema } from "../../api/session";
+import { useCapabilities, type Schema } from "../../api/session";
 import { SettingRow } from "../../components/ui";
 import { useLocale, type Translate } from "../../i18n/provider";
-import { sameOriginPath } from "../../shell/extension-surfaces";
+import { authorizedManagementPath } from "../../shell/extension-surfaces";
 import { SurfaceActionButton } from "../../shell/SurfaceActions";
 
 export function formatResourceUsage(
@@ -71,14 +71,20 @@ export function ChatFilesUsageRow({ chat }: { chat: Schema<"ChatFileUsage"> }) {
 }
 
 export function ManageUsageButton({
+  orgId,
   manageUrl,
   emphasisLabel,
 }: {
+  orgId: string;
   manageUrl?: string | null | undefined;
   emphasisLabel?: string | undefined;
 }) {
   const { t } = useLocale();
-  const href = sameOriginPath(manageUrl);
+  const href = authorizedManagementPath(
+    useCapabilities(true).data?.surfaces,
+    orgId,
+    manageUrl,
+  );
   return (
     href && (
       <SurfaceActionButton

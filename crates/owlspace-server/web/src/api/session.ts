@@ -14,6 +14,7 @@ import type { components } from "../generated/browser-api";
 import { cacheOwlAuthConfig, readOwlAuthConfig } from "./owlauth-config-cache";
 import { completeSetup, setupQueryKey } from "./setup-cache";
 import { createBrowserClient } from "./client";
+import { sameOriginPath } from "../shell/extension-surfaces";
 import { renewalDelay, watchSessionActivity } from "./session-activity";
 import {
   clearDiscussionChildren,
@@ -177,14 +178,14 @@ export class QuotaError extends ApiError {
   readonly quota: Schema<"QuotaExceeded">;
 
   constructor(quota: Schema<"QuotaExceeded">) {
-    super(409);
+    super(409, "quota_exceeded");
     this.quota = quota;
   }
 }
 
 function quotaDetails(error: unknown): Schema<"QuotaExceeded"> | undefined {
   if (!error || typeof error !== "object") return;
-  const { code, limit, current, metric, scope } = error as Partial<
+  const { code, limit, current, metric, scope, manage_url } = error as Partial<
     Schema<"QuotaExceeded">
   > & { code?: unknown };
   if (
@@ -198,6 +199,8 @@ function quotaDetails(error: unknown): Schema<"QuotaExceeded"> | undefined {
       metric,
       scope,
       ...(typeof current === "number" && { current }),
+      ...(typeof manage_url === "string" &&
+        sameOriginPath(manage_url) && { manage_url }),
     };
   }
 }

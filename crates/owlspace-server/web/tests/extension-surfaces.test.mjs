@@ -3,6 +3,8 @@ import { test } from "node:test";
 import { safeReturn, surfaceOpenId } from "../src/routes.ts";
 import {
   accountSurfaces,
+  authorizedManagementPath,
+  surfaceContextAction,
   organizationManagementSurface,
   organizationNavSurfaces,
   organizationSidebarSurfaces,
@@ -212,4 +214,76 @@ test("management surfaces match the authorized Organization and exact destinatio
     ).filter((link) => link.href === href).length,
     1,
   );
+});
+
+test("context actions belong to one authorized Organization and never add navigation targets", () => {
+  const orgSurface = {
+    ...surface("limits", "organization", "/manage/org-a", "org-a"),
+    context_actions: [
+      { context: "seats", label: "Invalid", href: "//foreign.test/" },
+      { context: "storage", label: "Files", href: "/manage/org-a/files" },
+      { context: "seats", label: "  Seats  ", href: "/manage/org-a?tab=seats" },
+    ],
+  };
+  const surfaces = [
+    orgSurface,
+    { ...orgSurface, scope: "workspace", scope_id: "org-b" },
+  ];
+  assert.deepEqual(surfaceContextAction(surfaces, "org-a", "seats", origin), {
+    href: `${origin}/manage/org-a?tab=seats`,
+    label: "Seats",
+  });
+  for (const [id, context] of [
+    ["org-b", "seats"],
+    ["org-a", "pages_count"],
+  ])
+    assert.equal(
+      surfaceContextAction(surfaces, id, context, origin),
+      undefined,
+    );
+  assert.equal(surfaceContextAction([], "org-a", "seats", origin), undefined);
+  const links = surfaceLinks([orgSurface], origin);
+  assert.deepEqual(
+    organizationSidebarSurfaces(links, orgA).map(({ href }) => href),
+    [`${origin}/manage/org-a`],
+  );
+  assert.deepEqual(
+    paletteSurfaces(links, orgA, undefined).map(({ href }) => href),
+    [`${origin}/manage/org-a`],
+  );
+});
+
+test("quota management URLs require the caller's Organization and a literal route boundary", () => {
+  const surfaces = [
+    surface("limits", "organization", "/manage/org-a/", "org-a"),
+  ];
+  for (const path of [
+    "/manage/org-a?tab=pages",
+    "/manage/org-a/files?tab=usage",
+  ]) {
+    assert.equal(
+      authorizedManagementPath(surfaces, "org-a", path, origin),
+      `${origin}${path}`,
+    );
+    assert.equal(
+      authorizedManagementPath(surfaces, "org-b", path, origin),
+      undefined,
+    );
+    assert.equal(
+      authorizedManagementPath([], "org-a", path, origin),
+      undefined,
+    );
+  }
+  for (const path of [
+    "/manage/org-ab",
+    "/manage/org-b",
+    "/manage/org-a/../org-b",
+    "/manage/org-a/%2f..%2forg-b",
+    "//outside.test/manage/org-a",
+  ]) {
+    assert.equal(
+      authorizedManagementPath(surfaces, "org-a", path, origin),
+      undefined,
+    );
+  }
 });

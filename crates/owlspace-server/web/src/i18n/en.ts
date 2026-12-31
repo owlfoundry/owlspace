@@ -195,7 +195,9 @@ export const en = {
   "pages.passwordKeep": "Leave blank to keep the current passphrase.",
   "pages.rotate": "Rotate passphrase",
   "pages.spa": "Single-page app routing",
-  "pages.manageLimits": "Manage limits",
+  "pages.manageExpiryLimits": "Manage expiry limits",
+  "pages.managePageLimit": "Manage page count",
+  "pages.countUnavailable": "A page limit has been reached.",
   "pages.freeCapacity":
     "Page limit reached. Unpublish an older page to free space.",
   "pages.visibilityUnavailable":
@@ -1456,6 +1458,15 @@ export const en = {
   "limits.loadingUsage": "Loading usage and limits",
   "limits.manageOrganizationPlan": "Manage plan",
   "limits.managePlan": "Manage limits",
+  "limits.askOrganizationAdmin": "Ask an Organization admin.",
+  "limits.opensNewTab": " (opens in a new tab)",
+  "limits.minimumInterval": "Shortest allowed interval: {interval}.",
+  "limits.setMinimumInterval": "Use {interval}",
+  "limits.inviteNeedsSeat":
+    "A new member needs an open seat to accept this invitation.",
+  "limits.inviteAsViewer": "Invite as a viewer (no seat required)",
+  "limits.inviteSeatUnavailable":
+    "This Organization has no open seats. Ask the person who invited you for help.",
   "limits.organizationUsageTitle": "Organization usage & limits",
   "limits.organizationUsageDetail":
     "Current seats, workspaces, runtimes, chat files, and retention policy for this Organization.",

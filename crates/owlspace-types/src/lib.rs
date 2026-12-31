@@ -88,6 +88,17 @@ pub enum SurfaceScope {
     Workspace,
 }
 
+/// Contextual action advertised with an extension surface.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ExtensionContextAction {
+    /// Stable neutral context identifier (for example, `seats`, `workspaces`, `storage`, `pages_ttl`, `pages_count`, `schedule_interval`).
+    pub context: String,
+    /// Human-readable action label.
+    pub label: String,
+    /// Same-origin route path for this contextual action.
+    pub href: String,
+}
+
 /// Caller-scoped extension surface descriptor returned by Browser discovery.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ExtensionSurface {
@@ -110,6 +121,9 @@ pub struct ExtensionSurface {
     /// Optional semantic tone for the badge (`neutral`, `accent`, or `warning`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub badge_tone: Option<String>,
+    /// Actions for specific contexts in the surface's scope.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_actions: Vec<ExtensionContextAction>,
 }
 
 /// Caller-scoped label for one Organization in Browser discovery.
@@ -860,6 +874,7 @@ mod openapi_paths {
         DeploymentCapabilities,
         SurfaceScope,
         ExtensionSurface,
+        ExtensionContextAction,
         OrganizationBadge,
         DeploymentNotice,
         CapabilitiesResponse,
@@ -1083,10 +1098,21 @@ mod tests {
         surface.scope_id = Some(uuid::Uuid::from_u128(1));
         surface.badge = Some("Example status".into());
         surface.badge_tone = Some("accent".into());
+        surface.context_actions.push(super::ExtensionContextAction {
+            context: "seats".into(),
+            label: "Manage seats".into(),
+            href: "/example/seats".into(),
+        });
         let scoped = serde_json::to_value(&surface).unwrap();
         assert_eq!(scoped["scope_id"], "00000000-0000-0000-0000-000000000001");
         assert_eq!(scoped["badge"], "Example status");
         assert_eq!(scoped["badge_tone"], "accent");
+        assert_eq!(
+            scoped["context_actions"],
+            serde_json::json!([
+                { "context": "seats", "label": "Manage seats", "href": "/example/seats" }
+            ])
+        );
         assert_eq!(
             serde_json::from_value::<super::ExtensionSurface>(scoped).unwrap(),
             surface

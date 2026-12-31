@@ -2,7 +2,21 @@ import { bindSwipeDismiss } from "../../platform/swipe-dismiss";
 import { useNavigationLock } from "./navigation-lock";
 import { ValidationError } from "../../i18n/validation-error";
 import { formatBytes } from "../../api/format";
-import { ApiError, QuotaError } from "../../api/session";
+import type { QueryKey } from "@tanstack/react-query";
+import { organizationUsageKey } from "../../api/files";
+import {
+  ApiError,
+  QuotaError,
+  identityEpoch,
+  queryClient,
+  revalidateSession,
+  useCapabilities,
+  type Schema,
+} from "../../api/session";
+import {
+  authorizedManagementPath,
+  surfaceContextAction,
+} from "../../shell/extension-surfaces";
 import { useLocale } from "../../i18n/provider";
 import type { StaticKey } from "../../i18n/translate";
 import {
@@ -310,14 +324,141 @@ const requestErrors: Readonly<
   429: "error.rateLimit",
 };
 
+export function isScheduleIntervalQuota(quota: Schema<"QuotaExceeded">) {
+  return (
+    quota.scope === "workspace" &&
+    (quota.metric === "min_schedule_interval_seconds" ||
+      quota.metric === "min_schedule_interval")
+  );
+}
+
+export function isSeatQuota(error: unknown) {
+  return (
+    error instanceof QuotaError &&
+    error.quota.scope === "organization" &&
+    (error.quota.metric === "billable_seats" || error.quota.metric === "seats")
+  );
+}
+
+export function scheduleIntervalLabel(seconds: number, locale: string) {
+  const [value, unit] =
+    seconds >= 3600 && seconds % 3600 === 0
+      ? ([seconds / 3600, "hour"] as const)
+      : seconds >= 60 && seconds % 60 === 0
+        ? ([seconds / 60, "minute"] as const)
+        : ([seconds, "second"] as const);
+  return new Intl.NumberFormat(locale, {
+    style: "unit",
+    unit,
+    unitDisplay: "long",
+  }).format(value);
+}
+
+function quotaContext(error: QuotaError) {
+  const { metric, scope } = error.quota;
+  if (isScheduleIntervalQuota(error.quota)) return "schedule_interval";
+  if (scope !== "organization") return;
+  if (isSeatQuota(error)) return "seats";
+  if (metric === "workspaces") return "workspaces";
+  if (metric === "space_files_organization_bytes") return "storage";
+  if (metric === "max_public_pages" || metric === "max_private_pages")
+    return "pages_count";
+  if (metric === "max_page_ttl_seconds") return "pages_ttl";
+}
+
+export function OrganizationLimitAction({
+  org,
+  context,
+  manageUrl,
+  refreshKeys = [],
+  explain = false,
+}: {
+  org: string;
+  context: string;
+  manageUrl?: string | null | undefined;
+  refreshKeys?: readonly QueryKey[] | undefined;
+  explain?: boolean;
+}) {
+  const { t } = useLocale();
+  const surfaces = useCapabilities(true).data?.surfaces;
+  const contextual = surfaceContextAction(surfaces, org, context);
+  const href =
+    contextual?.href ?? authorizedManagementPath(surfaces, org, manageUrl);
+  const cancel = useRef<() => void>(undefined);
+  useEffect(() => () => cancel.current?.(), [org, href]);
+  if (!href)
+    return explain ? <span>{t("limits.askOrganizationAdmin")}</span> : null;
+
+  function watchReturn() {
+    cancel.current?.();
+    const epoch = identityEpoch();
+    const cleanup = () => {
+      window.removeEventListener("focus", returned);
+      document.removeEventListener("visibilitychange", returned);
+      cancel.current = undefined;
+    };
+    const returned = () => {
+      if (document.visibilityState !== "visible") return;
+      cleanup();
+      if (epoch !== identityEpoch()) return;
+      void revalidateSession()
+        .then((session) => {
+          if (
+            epoch !== identityEpoch() ||
+            !session?.organizations.some((item) => item.organization_id === org)
+          )
+            return;
+          return Promise.all(
+            [organizationUsageKey(org), ...refreshKeys].map((queryKey) =>
+              queryClient.invalidateQueries({ queryKey, exact: true }),
+            ),
+          );
+        })
+        .catch(() => {});
+    };
+    cancel.current = cleanup;
+    window.addEventListener("focus", returned);
+    document.addEventListener("visibilitychange", returned);
+  }
+
+  return (
+    <a
+      className="button button--secondary button--sm"
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={watchReturn}
+      onAuxClick={(event) => {
+        if (event.button === 1) watchReturn();
+      }}
+    >
+      <bdi>
+        {contextual?.label ??
+          t(
+            context === "pages_ttl"
+              ? "pages.manageExpiryLimits"
+              : context === "pages_count"
+                ? "pages.managePageLimit"
+                : "limits.managePlan",
+          )}
+      </bdi>
+      <span className="sr-only">{t("limits.opensNewTab")}</span>
+    </a>
+  );
+}
+
 export function ErrorState({
   error,
   again,
   polite = false,
+  quotaOrg,
+  quotaRefreshKeys,
 }: {
   error: unknown;
   again?: () => void;
   polite?: boolean;
+  quotaOrg?: string | undefined;
+  quotaRefreshKeys?: readonly QueryKey[] | undefined;
 }) {
   const { t, locale } = useLocale();
   if (!error || (error instanceof DOMException && error.name === "AbortError"))
@@ -326,6 +467,7 @@ export function ErrorState({
     error instanceof QuotaError && error.quota.metric.endsWith("bytes")
       ? formatBytes(value, locale)
       : new Intl.NumberFormat(locale).format(value);
+  const context = error instanceof QuotaError ? quotaContext(error) : undefined;
   return (
     <div
       className="error"
@@ -333,12 +475,22 @@ export function ErrorState({
       aria-live={polite ? "polite" : undefined}
     >
       {error instanceof QuotaError
-        ? error.quota.current == null
-          ? t("error.quotaLimit", { limit: formatQuota(error.quota.limit) })
-          : t("error.quotaUsage", {
-              used: formatQuota(error.quota.current),
-              limit: formatQuota(error.quota.limit),
+        ? isScheduleIntervalQuota(error.quota)
+          ? t("limits.minimumInterval", {
+              interval: scheduleIntervalLabel(error.quota.limit, locale),
             })
+          : error.quota.metric === "max_page_ttl_seconds" ||
+              error.quota.current == null
+            ? t("error.quotaLimit", {
+                limit:
+                  error.quota.metric === "max_page_ttl_seconds"
+                    ? scheduleIntervalLabel(error.quota.limit, locale)
+                    : formatQuota(error.quota.limit),
+              })
+            : t("error.quotaUsage", {
+                used: formatQuota(error.quota.current),
+                limit: formatQuota(error.quota.limit),
+              })
         : error instanceof ApiError
           ? t(requestErrors[error.status] ?? "error.request")
           : error instanceof ValidationError
@@ -346,6 +498,17 @@ export function ErrorState({
             : error instanceof Error
               ? error.message
               : t("error.generic")}
+      {quotaOrg && context && error instanceof QuotaError && (
+        <div className="row">
+          <OrganizationLimitAction
+            org={quotaOrg}
+            context={context}
+            manageUrl={error.quota.manage_url}
+            refreshKeys={quotaRefreshKeys}
+            explain
+          />
+        </div>
+      )}
       {again && (
         <Button variant="quiet" onClick={again}>
           {t("common.retry")}

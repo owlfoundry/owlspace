@@ -1,6 +1,12 @@
 import { useLocale } from "../../i18n/provider";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import type { QueryKey } from "@tanstack/react-query";
 import {
+  OrganizationLimitAction,
+  scheduleIntervalLabel,
+} from "../../components/ui/Surface";
+import {
+  Button,
   DatePicker,
   Input,
   NumberStepper,
@@ -16,14 +22,23 @@ export function TimingPicker({
   setMode,
   disabled,
   timezone,
+  org,
+  minInterval,
+  manageUrl,
+  usageKey,
 }: {
   prior: Timing | undefined;
   mode: Timing["kind"];
   disabled: boolean;
   timezone: string;
+  org: string;
+  minInterval?: number | undefined;
+  manageUrl?: string | null | undefined;
+  usageKey: QueryKey;
   setMode: (_mode: Timing["kind"]) => void;
 }) {
   const { locale, t } = useLocale();
+  const intervalInput = useRef<HTMLInputElement>(null);
   const [interval, setInterval] = useState(
     String(prior?.kind === "interval" ? prior.interval_seconds : 3600),
   );
@@ -35,6 +50,13 @@ export function TimingPicker({
       ? new Date(prior.once_at).toISOString().slice(0, 16)
       : "",
   );
+  const intervalTooShort =
+    minInterval != null &&
+    Number(interval) > 0 &&
+    Number(interval) < minInterval;
+  const minimum = intervalTooShort
+    ? scheduleIntervalLabel(minInterval, locale)
+    : undefined;
   const preview = schedulePreview(
     mode === "interval"
       ? { kind: mode, interval_seconds: Number(interval) }
@@ -90,6 +112,7 @@ export function TimingPicker({
       {mode === "interval" && (
         <SettingRow label={t("timingPicker.intervalSeconds")}>
           <NumberStepper
+            inputRef={intervalInput}
             name="interval"
             disabled={disabled}
             label={t("timingPicker.intervalSeconds2")}
@@ -98,6 +121,29 @@ export function TimingPicker({
             required
             onChange={setInterval}
           />
+          {minimum && (
+            <div className="notice stack" role="status">
+              <span>{t("limits.minimumInterval", { interval: minimum })}</span>
+              <div className="row collab-wrap">
+                <Button
+                  size="sm"
+                  disabled={disabled}
+                  onClick={() => {
+                    setInterval(String(minInterval));
+                    intervalInput.current?.focus();
+                  }}
+                >
+                  {t("limits.setMinimumInterval", { interval: minimum })}
+                </Button>
+                <OrganizationLimitAction
+                  org={org}
+                  context="schedule_interval"
+                  manageUrl={manageUrl}
+                  refreshKeys={[usageKey]}
+                />
+              </div>
+            </div>
+          )}
         </SettingRow>
       )}
       {mode === "cron" && (

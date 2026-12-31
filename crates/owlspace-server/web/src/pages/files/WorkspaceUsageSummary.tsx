@@ -48,7 +48,10 @@ export function WorkspaceUsageSummary({ scope }: { scope: Scope }) {
           detail={t("limits.workspaceUsageDetail")}
           actions={
             <div className="row">
-              <ManageUsageButton manageUrl={usage?.manage_url} />
+              <ManageUsageButton
+                orgId={scope.org}
+                manageUrl={usage?.manage_url}
+              />
               <Button
                 size="sm"
                 pending={Boolean(usage) && usageQuery.isFetching}
