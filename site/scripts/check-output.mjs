@@ -56,6 +56,7 @@ for (const path of ["og-image.png", "og-image-zh.png"]) {
   );
 }
 const themeInit = read("theme-init.js");
+const guidePrompt = read("guide-prompt.js");
 const tokens = readFileSync(
   new URL("../src/styles/tokens.css", import.meta.url),
   "utf8",
@@ -309,13 +310,27 @@ function assertAlternates(path, links, alternates) {
   }
 }
 
-function assertAgentPrompt(page, path, canonical) {
+function assertAgentPrompt(page, path, canonical, expectedVariant = "inline") {
   assert.ok(page.agentPrompt, `${path}: AI prompt box exists`);
-  const { text, links: promptLinks } = page.agentPrompt;
-  const prompt = text.trim();
+  const { value, variant, source, text, links: promptLinks } = page.agentPrompt;
+  const bodyText = text.trim();
+  const prompt = value.trim();
+  const canonicalUrl = new URL(canonical);
+  assert.equal(variant, expectedVariant, `${path}: prompt layout variant`);
+  assert.ok(bodyText.length > 0, `${path}: visible prompt prose`);
   assert.ok(
-    prompt.endsWith(`\n${canonical}`),
-    `${path}: prompt cites the canonical page`,
+    !bodyText.includes(canonical),
+    `${path}: visible prompt body keeps canonical URL in card header`,
+  );
+  assert.equal(
+    source.trim(),
+    `${canonicalUrl.host}${canonicalUrl.pathname}`,
+    `${path}: header displays concise host/path source`,
+  );
+  assert.equal(
+    prompt,
+    `${bodyText}\n${canonical}`,
+    `${path}: data-agent-prompt-value preserves text plus canonical URL`,
   );
   assert.deepEqual(
     promptLinks.map(({ href }) => {
@@ -402,6 +417,98 @@ for (const asset of [...cloudRuntimeIcons, glamaConnectorBadge]) {
   assertCsp(parsed[asset.slice(1)], asset);
 }
 
+{
+  let copiedText = "";
+  let shouldFail = false;
+  let scheduledReset;
+  const label = { textContent: "Copy prompt" };
+  const button = {
+    hidden: true,
+    dataset: { copyLabel: "Copy prompt", copiedLabel: "Prompt copied" },
+    querySelector: (sel) => (sel === "[data-agent-copy-label]" ? label : null),
+    addEventListener(type, fn) {
+      if (type === "click") this.onclick = fn;
+    },
+  };
+  const status = {
+    textContent: "",
+    dataset: { copied: "Prompt copied.", copyFailed: "Copy failed." },
+  };
+  const textEl = { textContent: "  Visible body only  " };
+  const primaryBox = {
+    dataset: {
+      agentPromptValue: "Visible body only\nhttps://owlspace.app/zh/",
+    },
+    querySelector(sel) {
+      if (sel === "[data-agent-prompt-text]") return textEl;
+      if (sel === "[data-agent-copy]") return button;
+      if (sel === "[data-agent-copy-status]") return status;
+      return null;
+    },
+  };
+  const fallbackButton = {
+    hidden: true,
+    dataset: {},
+    querySelector: () => null,
+    addEventListener(type, fn) {
+      if (type === "click") this.onclick = fn;
+    },
+  };
+  const fallbackStatus = {
+    textContent: "",
+    dataset: { copied: "Copied.", copyFailed: "Failed." },
+  };
+  const fallbackBox = {
+    dataset: {},
+    querySelector(sel) {
+      if (sel === "[data-agent-prompt-text]")
+        return { textContent: "  Fallback prompt\nhttps://owlspace.app/  " };
+      if (sel === "[data-agent-copy]") return fallbackButton;
+      if (sel === "[data-agent-copy-status]") return fallbackStatus;
+      return null;
+    },
+  };
+  runInNewContext(guidePrompt, {
+    window: {
+      setTimeout: (fn) => {
+        scheduledReset = fn;
+        return 1;
+      },
+      clearTimeout: () => {},
+    },
+    document: { querySelectorAll: () => [primaryBox, fallbackBox] },
+    navigator: {
+      clipboard: {
+        writeText: async (value) => {
+          if (shouldFail) throw new Error("denied");
+          copiedText = value;
+        },
+      },
+    },
+  });
+  assert.equal(button.hidden, false);
+  await button.onclick();
+  assert.equal(copiedText, "Visible body only\nhttps://owlspace.app/zh/");
+  assert.equal(button.dataset.copied, "true");
+  assert.equal(label.textContent, "Prompt copied");
+  assert.equal(status.dataset.state, "copied");
+  assert.equal(status.textContent, "Prompt copied.");
+  scheduledReset();
+  assert.equal(button.dataset.copied, undefined);
+  assert.equal(label.textContent, "Copy prompt");
+
+  shouldFail = true;
+  await button.onclick();
+  assert.equal(button.dataset.copied, undefined);
+  assert.equal(status.dataset.state, "failed");
+  assert.equal(status.textContent, "Copy failed.");
+
+  shouldFail = false;
+  await fallbackButton.onclick();
+  assert.equal(copiedText, "Fallback prompt\nhttps://owlspace.app/");
+  assert.equal(fallbackStatus.textContent, "Copied.");
+}
+
 for (const code of LOCALES) {
   const { htmlLang, dir, ogLocale, prefix } = localeMeta(code);
   const page = byPath.get(prefix);
@@ -411,7 +518,16 @@ for (const code of LOCALES) {
   assert.equal(document?.lang, htmlLang, code);
   assert.equal(document.dir, dir, code);
   assertThemeChrome(page, prefix);
-  assertAgentPrompt(page, prefix, localeUrl(code));
+  assertAgentPrompt(page, prefix, localeUrl(code), "band");
+  assert.ok(
+    tags(page, "div").some(({ class: cls = "" }) => {
+      const names = cls.split(/\s+/);
+      return (
+        names.includes("wide-shell") && names.includes("home-agent-prompt")
+      );
+    }),
+    `${prefix}: home prompt aligns with wide-shell`,
+  );
   const links = inTag("link");
   assert.deepEqual(
     links.filter(({ rel }) => rel === "canonical").map(({ href }) => href),

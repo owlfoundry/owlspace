@@ -34,7 +34,13 @@ class Page(HTMLParser):
         if name == "ul" and attrs.get("id") == "header-languages":
             self.language_links = []
         if name == "section" and "data-agent-prompt" in attrs:
-            self.agent_prompt = {"text": "", "links": []}
+            self.agent_prompt = {
+                "value": attrs.get("data-agent-prompt-value", ""),
+                "variant": attrs.get("data-variant", ""),
+                "source": "",
+                "text": "",
+                "links": [],
+            }
         if name == "a":
             if any("data-agent-prompt" in attrs for _, attrs in self.stack):
                 self.agent_prompt["links"].append(attrs)
@@ -65,6 +71,8 @@ class Page(HTMLParser):
     def handle_data(self, data):
         if self.stack and self.stack[-1][0] == "script":
             self.scripts[-1][1] += data
+        if any("data-agent-prompt-source" in attrs for _, attrs in self.stack):
+            self.agent_prompt["source"] += data
         if any("data-agent-prompt-text" in attrs for _, attrs in self.stack):
             self.agent_prompt["text"] += data
 
