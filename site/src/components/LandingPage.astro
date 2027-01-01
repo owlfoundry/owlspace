@@ -266,8 +266,9 @@ const extraRuntimes: readonly RuntimeEntry[] = [
         </div>
       </div>
     </section>
-    <div class="reading-shell home-agent-prompt">
+    <div class="wide-shell home-agent-prompt">
       <AgentPrompt
+        variant="band"
         {locale}
         source={localeUrl(locale)}
         {...homeAgentPrompts[locale]}

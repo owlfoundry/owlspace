@@ -878,7 +878,7 @@
 }
 
 .home-agent-prompt {
-  margin-block-start: clamp(32px, 5vw, 64px);
+  margin-block-start: clamp(36px, 4.8vw, 56px);
 }
 
 /* Theme-adaptive Architectural Ledger Finale */
